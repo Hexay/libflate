@@ -291,7 +291,7 @@ where
         writer.write_bit(is_final)?;
         writer.write_bits(2, self.block_type as u16)?;
         self.block_buf.flush(writer)?;
-        Ok(())
+        writer.write_output()
     }
     fn finish<W>(mut self, writer: &mut bit::BitWriter<W>) -> io::Result<()>
     where
@@ -560,6 +560,45 @@ mod tests {
         let compressed: Vec<u8> = encoder.finish().into_result().unwrap();
 
         assert!(LIMIT_2 > compressed.len());
+    }
+
+    #[test]
+    fn output_is_written_in_large_pieces() {
+        #[derive(Default)]
+        struct Writer {
+            bytes: Vec<u8>,
+            writes: usize,
+        }
+
+        impl io::Write for Writer {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.bytes.extend_from_slice(buf);
+                self.writes += 1;
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let input = &crate::deflate::test_data::ISSUE_52_INPUT[..];
+        let mut encoder = Encoder::with_options(
+            Writer::default(),
+            EncodeOptions::new().block_size(input.len()),
+        );
+        encoder.write_all(input).expect("write");
+        // A full block is written before `write_all` returns.
+        let writer = encoder.as_inner_ref();
+        assert!(!writer.bytes.is_empty());
+        assert!(writer.writes <= 1 + writer.bytes.len() / 8192);
+
+        let writer = encoder.finish().into_result().expect("finish");
+        let mut decoded = Vec::new();
+        Decoder::new(&writer.bytes[..])
+            .read_to_end(&mut decoded)
+            .expect("decode");
+        assert!(decoded == input);
     }
 
     #[test]

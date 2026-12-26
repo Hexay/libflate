@@ -1,8 +1,12 @@
+use alloc::vec::Vec;
 use no_std_io2::io;
+
+const OUTPUT_BUFFER_SIZE: usize = 8 * 1024;
 
 #[derive(Debug)]
 pub struct BitWriter<W> {
     inner: W,
+    output: Vec<u8>,
     buf: u32,
     end: u8,
 }
@@ -13,6 +17,7 @@ where
     pub fn new(inner: W) -> Self {
         BitWriter {
             inner,
+            output: Vec::with_capacity(OUTPUT_BUFFER_SIZE),
             buf: 0,
             end: 0,
         }
@@ -31,19 +36,30 @@ where
     }
     pub fn flush(&mut self) -> io::Result<()> {
         while self.end > 0 {
-            self.inner.write_all(&[self.buf as u8])?;
+            self.output.push(self.buf as u8);
             self.buf >>= 8;
             self.end = self.end.saturating_sub(8);
         }
+        self.write_output()?;
         self.inner.flush()?;
         Ok(())
+    }
+    /// Writes all complete bytes to the inner stream.
+    pub fn write_output(&mut self) -> io::Result<()> {
+        let result = self.inner.write_all(&self.output);
+        self.output.clear();
+        result
     }
     #[inline(always)]
     fn flush_if_needed(&mut self) -> io::Result<()> {
         if self.end >= 16 {
-            self.inner.write_all(&(self.buf as u16).to_le_bytes())?;
+            self.output
+                .extend_from_slice(&(self.buf as u16).to_le_bytes());
             self.end -= 16;
             self.buf >>= 16;
+            if self.output.len() >= OUTPUT_BUFFER_SIZE {
+                self.write_output()?;
+            }
         }
         Ok(())
     }
@@ -176,8 +192,6 @@ pub(crate) struct BitReaderState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::vec::Vec;
-    use no_std_io2::io;
 
     #[test]
     fn writer_works() {
